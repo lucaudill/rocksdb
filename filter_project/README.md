@@ -75,8 +75,33 @@ Missing keys are existing keys with one byte appended, so they sort between
 existing keys and SST key ranges cannot exclude them; only filters (or reading
 data blocks) can.
 
+`warmup` sets what runs before the measured pass: `lookups` (default) is one
+pass of the measured benchmark; `scan` first reads the whole DB sequentially
+(`readtocache`), so a block cache larger than the DB holds every data and index
+block, then runs that pass (which loads the filter blocks).
+
 Any other key under an experiment's `fixed` or `vary` is passed to db_bench
 as `-key=value`. `"threads": "auto"` means powers of two up to the core count.
+
+## In-memory experiment (E6)
+
+`experiments_e6.json` is a separate config: same LSM and read settings, but a
+1M-key base (~0.5 GB), a 1 GiB block cache and `"warmup": "scan"`, so every
+lookup is served from memory and a false positive costs a cached data block
+lookup rather than a disk read. Filters `none`, `bloom-10`, `ribbon-14.3`,
+`cuckoo-10`; workloads `empty` and `mixed-0.5`; 1, 4 and 16 threads; 1M lookups
+per thread. Give it its own DB root and results directory (`run_id` does not
+include the key count):
+
+```bash
+python3 filter_project/harness.py load --config filter_project/experiments_e6.json --db-root /var/tmp/$USER/filterdbs_e6 --results filter_project/results_e6
+python3 filter_project/harness.py run  --config filter_project/experiments_e6.json --db-root /var/tmp/$USER/filterdbs_e6 --results filter_project/results_e6
+```
+
+Each progress line shows data block misses per lookup; it should be 0 (every
+block cached). Multi-threaded `mixed-F` runs need a `db_bench` built after the
+fix to `-read_missing_fraction` (earlier builds raced on a shared key size and
+exited with "-read_missing_fraction must be in [0, 1]").
 
 ## Output
 

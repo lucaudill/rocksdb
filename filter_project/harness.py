@@ -14,7 +14,9 @@ answers lookups by touching the same files.
 
 Read experiments open each copy with -readonly (the DB directory is checked to
 be unchanged after every run), warm up with one pass of lookups, clear the
-statistics with resetstats, then measure a second pass.
+statistics with resetstats, then measure a second pass. With "warmup": "scan"
+the warm-up first reads the whole DB sequentially (db_bench readtocache), so a
+block cache larger than the DB holds every block before measuring.
 
 Usage (run from anywhere; paths are relative to the current directory):
   harness.py plan                      # what would run, and how much
@@ -55,6 +57,11 @@ SHAPE_LINE_RE = re.compile(
 REWROTE_RE = re.compile(r"rewrote (\d+) files in ([\d.]+) s")
 OPS_RE = re.compile(
     r"^(readrandom|readmissing)\s*:\s*([\d.]+) micros/op (\d+) ops/sec")
+# Warm-up before the measured pass: "lookups" = one pass of the measured
+# benchmark (default); "scan" = a full sequential read of the DB
+# (readtocache: one thread, every key, fills the block cache with data and
+# index blocks) followed by that pass (which also loads the filter blocks).
+WARMUPS = ("lookups", "scan")
 FOUND_RE = re.compile(r"\((\d+) of (\d+) found\)")
 PCT_RE = re.compile(r"Percentiles: P50: ([\d.]+) P75: ([\d.]+) P99: ([\d.]+) "
                     r"P99\.9: ([\d.]+) P99\.99: ([\d.]+)")
@@ -361,6 +368,9 @@ class Harness:
                     params.update(zip(keys, values))
                     workload_spec(params.get("workload", "nonempty"),
                                   self.num)  # validate early
+                    if params.get("warmup", "lookups") not in WARMUPS:
+                        die(f"bad warmup {params['warmup']!r} in {exp_name}; "
+                            f"expected one of {WARMUPS}")
                     by_filter.setdefault(fname, []).append(
                         (exp_name, params))
         return by_filter
@@ -521,8 +531,10 @@ class Harness:
         return {}
 
     def measure(self, exp, fname, params, rep, path):
+        spec = dict(params)  # as configured; identifies the run
         params = dict(params)
         workload = params.pop("workload", "nonempty")
+        warmup = params.pop("warmup", "lookups")
         bench, wflags, expected_found = workload_spec(workload, self.num)
 
         flags = self.table_flags()
@@ -534,12 +546,14 @@ class Harness:
             "readonly": True,
             "seed": self.load_flags.get("seed", 42),
             # warm up, clear statistics, then measure
-            "benchmarks": f"{bench},resetstats,{bench}",
+            "benchmarks": ("readtocache," if warmup == "scan" else "")
+                          + f"{bench},resetstats,{bench}",
             "statistics": True,
             "histogram": True,
         })
         # Stable, readable log name: experiment, workload, params digest
-        digest = hashlib.md5(json.dumps(params, sort_keys=True).encode())
+        digest_src = {k: v for k, v in spec.items() if k != "workload"}
+        digest = hashlib.md5(json.dumps(digest_src, sort_keys=True).encode())
         safe_exp = re.sub(r"[^\w.-]", "_", exp)
         log = os.path.join(
             self.logs, fname,
@@ -589,8 +603,7 @@ class Harness:
         ftype, bits = (("none", 0) if fname == "none"
                        else FILTER_NAME_RE.match(fname).groups())
         return {
-            "run_id": self.run_id(exp, fname, dict(params, workload=workload),
-                                  rep),
+            "run_id": self.run_id(exp, fname, spec, rep),
             "experiment": exp, "filter": fname, "filter_type": ftype,
             "filter_bits_config": bits, "repeat": rep, "workload": workload,
             "benchmark": bench, "threads": threads,
@@ -617,8 +630,7 @@ class Harness:
             "filter_bytes_total": fstats.get("filter_bytes_total", ""),
             "filter_bits_per_key_actual":
                 fstats.get("filter_bits_per_key_actual", ""),
-            "params": json.dumps(dict(params, workload=workload),
-                                 sort_keys=True),
+            "params": json.dumps(spec, sort_keys=True),
             "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
             "host": self.host, "cpus": self.cpus,
             "db_bench_version": self.version(),
@@ -647,8 +659,10 @@ class Harness:
                 fpr = ("n/a" if row["fpr"] == ""
                        else f"{100 * row['fpr']:.3f}%")
                 print(f"  [{fname}] {i}/{len(pending)} {exp} "
-                      f"{row['workload']} r{rep}: {row['ops_per_sec']} ops/s, "
-                      f"FPR {fpr}", flush=True)
+                      f"{row['workload']} t{row['threads']} r{rep}: "
+                      f"{row['ops_per_sec']} ops/s, FPR {fpr}, "
+                      f"data misses/lookup {row['data_misses_per_lookup']:.4f}",
+                      flush=True)
             if not self.args.keep_filter_dbs and not self.args.dry_run:
                 shutil.rmtree(path)
 

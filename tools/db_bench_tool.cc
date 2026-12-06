@@ -7399,9 +7399,8 @@ class Benchmark {
     int64_t key_rand = 0;
     ReadOptions options = read_options_;
     std::unique_ptr<const char[]> key_guard;
-    // With -read_missing_fraction, allocate one spare byte so a generated
-    // key can be extended into a missing one
     const bool mix_missing = FLAGS_read_missing_fraction > 0.0;
+    Slice key;
     if (mix_missing) {
       if (FLAGS_read_missing_fraction > 1.0 || !keys_.empty() ||
           key_size_ != FLAGS_key_size) {
@@ -7410,12 +7409,14 @@ class Benchmark {
                 "supported by readrandom without -use_existing_keys\n");
         db_bench_exit(1);
       }
-      ++key_size_;
-    }
-    Slice key = AllocateKey(&key_guard);
-    if (mix_missing) {
-      --key_size_;
-      key = Slice(key.data(), key_size_);
+      // Allocate one spare byte so a generated key can be extended into a
+      // missing one. Sized locally rather than by adjusting key_size_,
+      // which every thread of this benchmark shares.
+      char* data = new char[key_size_ + 1];
+      key_guard.reset(data);
+      key = Slice(data, key_size_);
+    } else {
+      key = AllocateKey(&key_guard);
     }
     const uint64_t missing_threshold = static_cast<uint64_t>(
         FLAGS_read_missing_fraction * double{uint64_t{1} << 32});

@@ -105,17 +105,19 @@ Table~\ref{tab:filters} summarizes the three filters.
 \end{itemize}
 
 \begin{table}[t]
-  \caption{Filters compared. \todo{fill in construction cost and query CPU
-  from filter\_bench (E7)}}
+  \caption{Filters at 10 real bits/key (E7, filter\_bench, 1910 keys per
+  filter, Xeon Silver 4214R, mean of 3 runs).}
   \label{tab:filters}
   \small
   \begin{tabular}{lccc}
     \toprule
     & Bloom & Ribbon & Cuckoo \\
     \midrule
-    FPR at 10 real bits/key & 0.90\% & \todo{} & 1.40\% \\
-    Build (ns/key) & $\approx$35 & $\approx$130 & $\approx$52 \\
-    Query, in cache (ns) & 6--8 & \todo{} & 23--27 \\
+    FPR & 1.00\% & 0.17\% & 1.40\% \\
+    Build (ns/key) & 35 & 119 & 54 \\
+    Query, filter in CPU cache (ns) & 5.0 & 34 & 17 \\
+    Query, random filter (ns) & 151 & 237 & 202 \\
+    Bits/key for 1\% FPR & 9.9 & 7.3 & 10.7 \\
     Build memory & \todo{} & \todo{} & $\approx$12.5 B/key \\
     \bottomrule
   \end{tabular}
@@ -154,24 +156,35 @@ Table~\ref{tab:filters} summarizes the three filters.
     space only lowers $\alpha$.
   \item Under a fixed budget, $f = \lfloor 0.95 b\rfloor$ is already the best
     choice; rounding $f$ up exceeds the budget.
-  \item Quantify (Figure~\ref{fig:cuckoo-sawtooth}): at 10 bits/key,
-    $f=9$, $\alpha=0.9$, model 1.41\%, measured 1.40\%. A hypothetical
-    fractional $f=9.5$ at $\alpha=0.95$ gives $\approx$1.05\%. So integer
-    rounding explains about half of the gap to Bloom-10 (0.90\%); the rest
-    is intrinsic to cuckoo at low bits/key.
+  \item Quantify (Figure~\ref{fig:cuckoo-sawtooth}): at 10 real bits/key,
+    $f=9$, $\alpha=0.9$, measured 1.40\% (model 1.39\%). A hypothetical
+    fractional $f=9.5$ at $\alpha=0.95$ gives 1.02\%; Bloom at the same
+    real memory is 0.95\%. So integer rounding explains about 86\% of the
+    gap to Bloom at 10 bits/key. Across 6--17 bits/key rounding costs
+    1.16--1.47$\times$ in FPR. A fractional-width cuckoo would beat Bloom
+    from 11 bits/key instead of $\approx$11.6.
+  \item Model fit: measured/model within $\approx$1\% wherever there are
+    enough false positives; +2--4\% at $f\le 7$ from the fingerprint-0
+    remap (Figure~\ref{fig:cuckoo-fit}).
   \item Possible fix (not implemented / \todo{if implemented}):
     semi-sorted buckets \cite{fan2014cuckoo} save $\approx$1 bit per entry;
-    model predicts $\approx$0.70\% at 10 bits/key, better than Bloom, at
-    the cost of slower lookups.
+    model predicts $\approx$0.70\% at 10 bits/key, better than Bloom from
+    $\approx$9 bits/key, at the cost of slower lookups.
 \end{itemize}
 
 \begin{figure}[t]
   \centering
-  \placeholder{NEW (E7): cuckoo measured FPR vs.\ real bits/key, fine sweep
-  6--24 in 0.25 steps; overlay model $8\alpha/2^f$, fractional-$f$ ideal,
-  Bloom measured.}
+  \includegraphics[width=\columnwidth]{e7_cuckoo_sawtooth}
   \caption{Cuckoo FPR sawtooth from integer fingerprint widths.}
   \label{fig:cuckoo-sawtooth}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{e7_cuckoo_model_fit}
+  \caption{Measured / model cuckoo FPR with 95\% Poisson intervals.
+  Possibly appendix.}
+  \label{fig:cuckoo-fit}
 \end{figure}
 
 %======================================================================
@@ -235,18 +248,26 @@ Table~\ref{tab:filters} summarizes the three filters.
 \begin{itemize}
   \item Instructor request: compare all filters at the same \emph{real}
     memory (6, 8, 10, 12, 16, 20 bits/key), Ribbon configs calibrated.
-  \item FPR and construction ns/key at each point; build memory.
-  \item \todo{results: who wins where; cost of Ribbon's space savings in
-    build time}
+  \item Ribbon has the lowest FPR at every memory level (0.17\% vs.\
+    Bloom 1.00\% at 10 bits/key; 0.04$\times$ Bloom at 16). Cuckoo loses to
+    Bloom below $\approx$11.6 bits/key and wins above (0.28$\times$ Bloom
+    at 16).
+  \item Construction: Bloom 32--41 ns/key, Cuckoo 48--57
+    (1.3--1.6$\times$), Ribbon 110--139 (3.3--3.4$\times$).
+  \item Query in CPU cache: Bloom 5--7 ns, Cuckoo 17--19
+    (2.8--3.7$\times$), Ribbon 30--52 (6--7.7$\times$, grows with bits).
+    Random filter: memory-bound, same order.
+  \item Cuckoo construction slows with load (r = 0.91); lookups +1.5 ns
+    once $f \ge 15$ (bucket no longer fits one 64-bit load).
 \end{itemize}
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \placeholder{NEW (E7): (a) FPR vs.\ real bits/key, (b) construction
-  ns/key vs.\ real bits/key, one hue per filter.}
-  \caption{Filters at equal real memory.}
+  \includegraphics[width=\textwidth]{e7_equal_bits}
+  \caption{Filters at equal real memory: FPR, construction cost and query
+  cost (E7).}
   \label{fig:e7}
-\end{figure}
+\end{figure*}
 
 \subsection{I/O-bound regime: FPR decides (E1--E3)}
 \begin{itemize}
