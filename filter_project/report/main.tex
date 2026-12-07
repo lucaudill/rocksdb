@@ -319,15 +319,40 @@ Table~\ref{tab:filters} summarizes the three filters.
   \item Hypothesis: false positives now cost a cached block lookup, so
     Bloom's cheaper query wins; cuckoo's slower lookup (23--27 vs.\ 6--8 ns)
     becomes visible.
-  \item \todo{results; data block reads per lookup should be $\approx$0
-    from disk; thread scaling if run}
+  \item Verified in memory: zero block cache misses in all 72 measured
+    passes; 2.5 filter checks per absent-key lookup (shallower tree, L0--L5).
+  \item Filters still matter: absent keys, 1 thread, Bloom-10 559K vs.\
+    no filter 181K lookups/s (no filter reads 2.7 cached data blocks per
+    lookup, $\approx$1.4\,$\mu$s each).
+  \item Filters within $\approx$3\%: Ribbon-14.3 0.98$\times$, Cuckoo-10
+    0.97$\times$ Bloom-10 (about one std; supported by the cost model).
+    Regime flip: Ribbon-14.3 is 1.63$\times$ Bloom-10 when I/O-bound (E2)
+    (Figure~\ref{fig:e6-regimes}).
+  \item Cost model $t = a + \text{checks}\times q_{\text{filter}} +
+    \text{data blocks}\times c$ with $q_{\text{filter}}$ from E7: Ribbon
+    vs.\ Bloom predicted +49\,ns/lookup (saves 25\,ns of false positives,
+    pays 74\,ns of filter CPU), measured +44\,ns; Cuckoo predicted +51,
+    measured +54.
+  \item p99 follows false positives per lookup: Ribbon lowest p99 (2.95 vs.\
+    3.62\,$\mu$s Bloom) despite the highest median.
+  \item Threads: all configurations converge to $\approx$1.2--1.4M
+    lookups/s at 16 threads (no filter scales 6.8$\times$, filters
+    2.5$\times$): shared bottleneck, likely hot LRU cache shards; filter
+    choice irrelevant there. \todo{optional: test with hyper\_clock\_cache}
 \end{itemize}
 
 \begin{figure}[t]
   \centering
-  \placeholder{NEW (E6): throughput for empty and mixed-0.5, three filters,
-  1M keys, cache $>$ DB.}
-  \caption{In-memory regime.}
+  \includegraphics[width=\columnwidth]{e6_regimes}
+  \caption{Throughput relative to Bloom-10, absent keys, 1 thread, in the
+  I/O-bound (E2) and in-memory (E6) regimes.}
+  \label{fig:e6-regimes}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{e6_throughput}
+  \caption{In-memory regime (E6): throughput vs.\ threads.}
   \label{fig:e6}
 \end{figure}
 

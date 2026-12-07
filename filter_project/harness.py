@@ -18,11 +18,17 @@ statistics with resetstats, then measure a second pass. With "warmup": "scan"
 the warm-up first reads the whole DB sequentially (db_bench readtocache), so a
 block cache larger than the DB holds every block before measuring.
 
+Build-cost runs (`build`, config section "build") are separate: each loads a
+fresh DB per filter configuration and repeat with compactions on, records
+write throughput and the flush, compaction and stall statistics, then deletes
+the DB. Writes change the DB, so these never touch the base or its copies.
+
 Usage (run from anywhere; paths are relative to the current directory):
   harness.py plan                      # what would run, and how much
   harness.py load                      # build the base DB (once)
   harness.py run [--only E1,E3] [--filters bloom-10,cuckoo-10]
   harness.py run --dry-run             # print db_bench commands only
+  harness.py build [--filters ...]     # build-cost runs (config "build")
 
 Results are appended to <results>/results.csv (one row per measured run) and
 <results>/filters.csv (one row per filter rebuild). `run` is resumable: runs
@@ -66,6 +72,9 @@ FOUND_RE = re.compile(r"\((\d+) of (\d+) found\)")
 PCT_RE = re.compile(r"Percentiles: P50: ([\d.]+) P75: ([\d.]+) P99: ([\d.]+) "
                     r"P99\.9: ([\d.]+) P99\.99: ([\d.]+)")
 TICKER_RE = re.compile(r"^(rocksdb\.[\w.]+) COUNT : (\d+)\s*$")
+HIST_RE = re.compile(r"^(rocksdb\.[\w.]+) P50 : .* COUNT : (\d+) SUM : (\d+)\s*$")
+FILL_RE = re.compile(r"^(fill\w+)\s*:\s*([\d.]+) micros/op (\d+) ops/sec "
+                     r"([\d.]+) seconds")
 
 # Per-level table properties that must match the base DB exactly. Filter
 # size is expected to differ; index size is not compared because it does not
@@ -90,6 +99,19 @@ RESULT_COLUMNS = [
     "filter_bytes_total", "filter_bits_per_key_actual",
     "params", "timestamp", "host", "cpus", "db_bench_version", "log",
     "command",
+]
+
+BUILD_COLUMNS = [
+    "run_id", "config", "filter", "filter_type", "filter_bits_config",
+    "extra_flags", "repeat", "num", "benchmark",
+    "fill_ops_per_sec", "fill_micros_per_op", "fill_seconds", "wall_seconds",
+    "stall_micros",
+    "flush_count", "flush_micros_sum",
+    "compaction_count", "compaction_micros_sum", "compaction_cpu_micros_sum",
+    "compaction_total_cpu_micros",
+    "flush_write_bytes", "compact_read_bytes", "compact_write_bytes",
+    "keys_written", "db_bytes",
+    "timestamp", "host", "cpus", "db_bench_version", "log", "command",
 ]
 
 FILTER_COLUMNS = [
@@ -666,11 +688,137 @@ class Harness:
             if not self.args.keep_filter_dbs and not self.args.dry_run:
                 shutil.rmtree(path)
 
+    # ------------------------------------------------------------- build --
+
+    def build_specs(self):
+        configs = build_configs(self.cfg)
+        if not configs:
+            die(f"no \"build\" section with configs in {self.args.config}")
+        if self.args.filters:
+            wanted = set(self.args.filters.split(","))
+            unknown = wanted - {n for n, _, _ in configs}
+            if unknown:
+                die(f"unknown build config(s) {sorted(unknown)}")
+            configs = [c for c in configs if c[0] in wanted]
+        return configs
+
+    def build_run_id(self, name, rep):
+        return f"build|{name}|n{self.num}|r{rep}"
+
+    def completed_builds(self):
+        path = os.path.join(self.results_dir, "build.csv")
+        if not os.path.exists(path):
+            return set()
+        with open(path, newline="") as f:
+            return {row["run_id"] for row in csv.DictReader(f)}
+
+    def cmd_build(self):
+        bcfg = self.cfg["build"]
+        bench = bcfg.get("benchmarks", "filluniquerandom,flush,waitforcompaction")
+        repeats = self.args.repeats or int(bcfg.get("repeats", self.repeats))
+        done = self.completed_builds()
+        results = os.path.join(self.results_dir, "build.csv")
+        todo = [(rep, c) for rep in range(1, repeats + 1)
+                for c in self.build_specs()
+                if self.build_run_id(c[0], rep) not in done]
+        print(f"{len(todo)} build runs to do ({len(done)} already in "
+              f"{results}); {self.num:,} keys each", flush=True)
+        for i, (rep, (name, fname, extra)) in enumerate(todo, 1):
+            path = os.path.join(self.db_root, "build", name)
+            if not self.args.dry_run:
+                if os.path.exists(path):
+                    shutil.rmtree(path)  # left over from a crash
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                need = 1.3 * self.num * (int(self.load_flags.get("key_size", 16))
+                                         + int(self.load_flags.get("value_size", 100)))
+                free = shutil.disk_usage(self.db_root).free
+                if free < need:
+                    die(f"not enough space for a build run ({need / 2**30:.1f} "
+                        f"GiB needed, {free / 2**30:.1f} GiB free)")
+            flags = dict(self.load_flags)  # same LSM and seed as the base
+            flags.update(filter_flags(fname))
+            flags.update(extra)
+            flags.update({"db": path, "benchmarks": bench,
+                          "use_existing_db": False, "statistics": True})
+            log = os.path.join(self.logs, "build", f"{name}_r{rep}.log")
+            start = time.time()
+            out = self.run_db_bench(flags, log)
+            wall = time.time() - start
+            if out is None:  # dry run
+                continue
+            fill = [m for m in map(FILL_RE.match, out.splitlines()) if m]
+            if not fill:
+                die(f"could not find the fill benchmark result; see {log}")
+            t = {k: int(v) for k, v in
+                 (m.groups() for m in map(TICKER_RE.match, out.splitlines()) if m)}
+            hist = {m.group(1): (int(m.group(2)), int(m.group(3))) for m in
+                    map(HIST_RE.match, out.splitlines()) if m}
+            if "rocksdb.compaction.times.cpu_micros" not in hist:
+                die(f"no compaction statistics in {log}; was -statistics on?")
+            ftype, bits = (("none", 0) if fname == "none"
+                           else FILTER_NAME_RE.match(fname).groups())
+            row = {
+                "run_id": self.build_run_id(name, rep), "config": name,
+                "filter": fname, "filter_type": ftype,
+                "filter_bits_config": bits,
+                "extra_flags": json.dumps(extra, sort_keys=True),
+                "repeat": rep, "num": self.num, "benchmark": fill[-1].group(1),
+                "fill_micros_per_op": float(fill[-1].group(2)),
+                "fill_ops_per_sec": int(fill[-1].group(3)),
+                "fill_seconds": float(fill[-1].group(4)),
+                "wall_seconds": round(wall, 1),
+                "stall_micros": t.get("rocksdb.stall.micros", 0),
+                "flush_count": hist.get("rocksdb.db.flush.micros", (0, 0))[0],
+                "flush_micros_sum": hist.get("rocksdb.db.flush.micros", (0, 0))[1],
+                "compaction_count": hist.get("rocksdb.compaction.times.micros", (0, 0))[0],
+                "compaction_micros_sum":
+                    hist.get("rocksdb.compaction.times.micros", (0, 0))[1],
+                "compaction_cpu_micros_sum":
+                    hist["rocksdb.compaction.times.cpu_micros"][1],
+                "compaction_total_cpu_micros":
+                    t.get("rocksdb.compaction.total.time.cpu_micros", ""),
+                "flush_write_bytes": t.get("rocksdb.flush.write.bytes", 0),
+                "compact_read_bytes": t.get("rocksdb.compact.read.bytes", 0),
+                "compact_write_bytes": t.get("rocksdb.compact.write.bytes", 0),
+                "keys_written": t.get("rocksdb.number.keys.written", 0),
+                "db_bytes": dir_size(path),
+                "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+                "host": self.host, "cpus": self.cpus,
+                "db_bench_version": self.version(),
+                "log": os.path.relpath(log, self.results_dir),
+                "command": " ".join(self.command(flags)),
+            }
+            self.append_csv(results, BUILD_COLUMNS, row)
+            print(f"  [{i}/{len(todo)}] {name} r{rep}: "
+                  f"{row['fill_ops_per_sec']} ops/s, compaction CPU "
+                  f"{row['compaction_cpu_micros_sum'] / 1e6:.1f} s, flush "
+                  f"{row['flush_micros_sum'] / 1e6:.1f} s, stall "
+                  f"{row['stall_micros'] / 1e6:.1f} s, wall {wall:.0f} s",
+                  flush=True)
+            if not self.args.keep_filter_dbs:
+                shutil.rmtree(path)
+
+
+def build_configs(cfg):
+    """[(name, filter, extra db_bench flags)] from the config's "build"."""
+    out = []
+    for c in cfg.get("build", {}).get("configs", []):
+        if isinstance(c, str):
+            c = {"name": c}
+        name = c["name"]
+        fname = c.get("filter", name)
+        filter_flags(fname)  # validate early
+        out.append((name, fname, dict(c.get("flags", {}))))
+    names = [n for n, _, _ in out]
+    if len(set(names)) != len(names):
+        die(f"duplicate build config names: {names}")
+    return out
+
 
 def main():
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["plan", "load", "run"])
+    p.add_argument("command", choices=["plan", "load", "run", "build"])
     p.add_argument("--config", default=os.path.join(HERE, "experiments.json"))
     p.add_argument("--db-root", default=os.path.join(HERE, "dbs"),
                    help="scratch directory for the base DB and filter copies")
@@ -681,7 +829,8 @@ def main():
     p.add_argument("--num", type=int, help="override key count from config")
     p.add_argument("--repeats", type=int, help="override repeats from config")
     p.add_argument("--only", help="comma-separated experiment name prefixes")
-    p.add_argument("--filters", help="comma-separated filter names to run")
+    p.add_argument("--filters", help="comma-separated filter names to run "
+                   "(for build: build config names)")
     p.add_argument("--keep-filter-dbs", action="store_true",
                    help="keep each rebuilt DB copy instead of deleting it")
     p.add_argument("--force", action="store_true", help="load: replace base")
@@ -699,7 +848,8 @@ def main():
             not os.access(h.db_bench, os.X_OK):
         die(f"no executable db_bench at {h.db_bench}; build it with "
             f"`DEBUG_LEVEL=0 make db_bench` or pass --db-bench")
-    {"plan": h.cmd_plan, "load": h.cmd_load, "run": h.cmd_run}[args.command]()
+    {"plan": h.cmd_plan, "load": h.cmd_load, "run": h.cmd_run,
+     "build": h.cmd_build}[args.command]()
 
 
 if __name__ == "__main__":

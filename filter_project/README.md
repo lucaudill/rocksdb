@@ -103,6 +103,29 @@ block cached). Multi-threaded `mixed-F` runs need a `db_bench` built after the
 fix to `-read_missing_fraction` (earlier builds raced on a shared key size and
 exited with "-read_missing_fraction must be in [0, 1]").
 
+## Build-cost experiment (E8)
+
+`harness.py build` with `experiments_e8.json` loads a **fresh** DB per filter
+configuration and repeat (same LSM settings, key/value sizes and seed as the base;
+`filluniquerandom,flush,waitforcompaction`, compactions on), records the results in
+`<results>/build.csv`, and deletes the DB. Configurations: `none`, `bloom-10`,
+`ribbon-14.3` (Ribbon at every level), `ribbon-14.3-hybrid` (RocksDB's default,
+`bloom_before_level=0`: Bloom for flushes) and `cuckoo-10`. Build configs are
+listed under `build.configs`, either as a filter name or as
+`{"name", "filter", "flags"}` with extra db_bench flags.
+
+```bash
+python3 filter_project/harness.py build --config filter_project/experiments_e8.json --db-root /var/tmp/$USER/filterdbs_e8 --results filter_project/results_e8
+```
+
+Each row has write throughput, `rocksdb.compaction.times.cpu_micros` (sum),
+compaction wall time, `rocksdb.db.flush.micros` (sum), `rocksdb.stall.micros`,
+and bytes written by flushes and compactions. Compaction scheduling depends on
+timing, so the total compaction work varies by a few percent between repeats of
+the same configuration: compare compaction CPU **per byte written**, not raw
+totals. `--repeats N` adds repeats to an existing results file. Needs about 1.3x
+the data size free (~6.5 GB at 10M keys); one DB exists at a time.
+
 ## Output
 
 In the results directory (default `filter_project/results/`):

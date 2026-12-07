@@ -1,0 +1,5 @@
+filter,filter_type,filter_bits_config,filter_bytes_total,entries_total,filter_bits_per_key_actual,files_rewritten,rebuild_seconds,per_level_filter_bytes,timestamp,host,db_bench_version,log
+none,none,0,0,1000000,0.0,468,4.221,"{""L0"": 0, ""L1"": 0, ""L2"": 0, ""L3"": 0, ""L4"": 0, ""L5"": 0}",2026-12-06T15:54:38,third-workstation,bb1b7e935,logs/none/rebuild.log
+bloom-10,bloom,10,1273828,1000000,10.1906,468,4.465,"{""L0"": 133, ""L1"": 79824, ""L2"": 148001, ""L3"": 327640, ""L4"": 658270, ""L5"": 59960}",2026-12-06T16:00:19,third-workstation,bb1b7e935,logs/bloom-10/rebuild.log
+ribbon-14.3,ribbon,14.3,1250340,1000000,10.0027,468,4.408,"{""L0"": 197, ""L1"": 77360, ""L2"": 144353, ""L3"": 321800, ""L4"": 647694, ""L5"": 58936}",2026-12-06T16:04:26,third-workstation,bb1b7e935,logs/ribbon-14.3/rebuild.log
+cuckoo-10,cuckoo,10,1255016,1000000,10.0401,468,4.360,"{""L0"": 125, ""L1"": 79169, ""L2"": 146166, ""L3"": 323169, ""L4"": 647455, ""L5"": 58932}",2026-12-06T16:08:38,third-workstation,bb1b7e935,logs/cuckoo-10/rebuild.log
